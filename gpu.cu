@@ -97,7 +97,12 @@ tira::image<float> convolution_gpu(tira::image<float>& img, float* kernel, int k
     cudaEventElapsedTime(&eTime, g_start, g_stop);
     std::cout << "Takes " << eTime << " ms to convolve on GPU" << std::endl;*/
 
-    tira::image<float> output(y_output, y_width, y_height);
-    
+    HANDLE_ERROR(cudaFree(gpu_gKernel));
+    HANDLE_ERROR(cudaFree(gpu_image));
+    HANDLE_ERROR(cudaFree(gpu_output_y));
+
+    tira::image<float> output(y_output, y_width, y_height);    // copies y_output
+    free(y_output);
+
     return output;
 }
