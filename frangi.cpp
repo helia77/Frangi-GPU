@@ -10,10 +10,14 @@ using namespace std;
 
 tira::image<float> convolution_gpu(tira::image<float>& src, float* kernel, int k_size);
 
+// half width of the Hessian kernels, the Gaussian is cut at 4 sigma
+int kernel_half(float scale) {
+	return (int)ceil(4 * scale);
+}
 
 //construct Hessian kernels to later convolve with the image
 void make_HKernels(float* kern_xx_f, float* kern_xy_f, float* kern_yy_f, float scale) {
-	int half_kernel = (int)ceil(3 * scale);
+	int half_kernel = kernel_half(scale);
 	int n_kern_x = 2 * half_kernel + 1;
 	int n_kern_y = n_kern_x;
 
@@ -34,6 +38,16 @@ void make_HKernels(float* kern_xx_f, float* kern_xy_f, float* kern_yy_f, float s
 		i++;
 	}
 
+	// the cut Gaussian makes the second derivative kernel sum to a small nonzero value,
+	// subtract the mean so it sums to 0 (a constant image gives 0)
+	int n_kern = n_kern_x * n_kern_y;
+	double sum = 0;
+	for (int k = 0; k < n_kern; k++)
+		sum += kern_xx_f[k];
+	float mean = (float)(sum / n_kern);
+	for (int k = 0; k < n_kern; k++)
+		kern_xx_f[k] -= mean;
+
 	// kern_yy_f is transpose(kern_xx_f)
 	for (int z = 0; z < n_kern_y; z++)
 		for (int i = 0; i < n_kern_x; i++)
@@ -44,7 +58,7 @@ void make_HKernels(float* kern_xx_f, float* kern_xy_f, float* kern_yy_f, float s
 // Run 2D Hessian filter with parameter sigma on src, return 3 channel image, comprising Dxx, Dxy, Dyy.
 tira::image<float> frangi_hessian(tira::image<float> src, float scale) {
 	
-	int half_kernel = (int)ceil(3 * scale);
+	int half_kernel = kernel_half(scale);
 	int n_kern_x = 2 * half_kernel + 1;
 	int n_kern_y = n_kern_x;
 	float* kern_xx_f = new float[n_kern_x * n_kern_y]();				// kernel for convolving with image to create Dxx matrix
