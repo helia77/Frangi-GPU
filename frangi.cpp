@@ -1,5 +1,6 @@
 #define _USE_MATH_DEFINES
 #include<iostream>
+#include<cstdlib>
 #include"tira/image.h"
 #include<tira/image/colormap.h>
 
@@ -181,6 +182,16 @@ tira::image<float> frangi_eig(tira::image<float> image_3, float beta, float c) {
 	return output;
 }
 
+// number of scales in start:step:end, end included. The small tolerance keeps the last scale
+// when (end - start) / step is a whole number that float rounding puts just below it.
+int num_scales(float start, float end, float step) {
+	if (step <= 0 || end < start) {
+		std::cerr << "invalid scale range " << start << ":" << step << ":" << end << std::endl;
+		exit(EXIT_FAILURE);
+	}
+	return (int)floor((end - start) / step + 1e-4) + 1;
+}
+
 // Apply full Frangi filter to src.Vesselness is saved in J, scale is saved to scale, vessel angle is saved to directions.
 tira::image<float> frangi(tira::image<float> src, float B, float C, float start, float end,
 	float step) {
@@ -190,10 +201,11 @@ tira::image<float> frangi(tira::image<float> src, float B, float C, float start,
 
 	float beta = 2 * B * B;			// based on the formula
 	float c = 2 * C * C;			// based on the formula
-	int cnt = 1;
+	int n_scales = num_scales(start, end, step);
 
-	for (float scale = start; scale <= end; scale += step) {
-		std::cout << "\nScale #" << cnt << std::endl;
+	for (int cnt = 1; cnt <= n_scales; cnt++) {
+		float scale = start + (cnt - 1) * step;
+		std::cout << "\nScale #" << cnt << " (sigma " << scale << ")" << std::endl;
 		//create 2D hessians
 		tira::image<float> D = frangi_hessian(src, scale);
 		
@@ -206,7 +218,6 @@ tira::image<float> frangi(tira::image<float> src, float B, float C, float start,
 		//store results
 		ALLfiltered.push_back(filtered1);
 		std::cout << "Filter number " << std::to_string(cnt) << ": \n\t min: " << filtered1.minv() << "\t max: " << filtered1.maxv() << std::endl;
-		cnt++;
 	}
 
 	tira::image<float> maxVals = ALLfiltered[0];
