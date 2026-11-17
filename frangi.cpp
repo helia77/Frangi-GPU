@@ -21,18 +21,20 @@ void make_HKernels(float* kern_xx_f, float* kern_xy_f, float* kern_yy_f, float s
 	int n_kern_x = 2 * half_kernel + 1;
 	int n_kern_y = n_kern_x;
 
+	// kernels are stored row major: index [i * n + j] is row i (image y), column j (image x),
+	// the same order the GPU and CPU convolutions read them
 	int i = 0, j = 0;
 	float s2 = scale * scale;
 	float s6 = s2 * s2 * s2;
 	float half_PI_s6 = 1.0f / (2.0f * (float)PI * s6);
-	float x2{};
-	for (int x = -half_kernel; x <= half_kernel; x++) {
+	float y2{};
+	for (int y = -half_kernel; y <= half_kernel; y++) {
 		j = 0;
-		x2 = x * x;
-		for (int y = -half_kernel; y <= half_kernel; y++) {
-			float y2 = y * y;
-			kern_xx_f[i * n_kern_y + j] = half_PI_s6 * (x2 - s2) * exp(-(x2 + y2) / (2.0f * s2));
-			kern_xy_f[i * n_kern_y + j] = half_PI_s6 * (x * y) * exp(-(x2 + y2) / (2.0f * s2));
+		y2 = y * y;
+		for (int x = -half_kernel; x <= half_kernel; x++) {
+			float x2 = x * x;
+			kern_yy_f[i * n_kern_x + j] = half_PI_s6 * (y2 - s2) * exp(-(x2 + y2) / (2.0f * s2));
+			kern_xy_f[i * n_kern_x + j] = half_PI_s6 * (x * y) * exp(-(x2 + y2) / (2.0f * s2));
 			j++;
 		}
 		i++;
@@ -43,15 +45,15 @@ void make_HKernels(float* kern_xx_f, float* kern_xy_f, float* kern_yy_f, float s
 	int n_kern = n_kern_x * n_kern_y;
 	double sum = 0;
 	for (int k = 0; k < n_kern; k++)
-		sum += kern_xx_f[k];
+		sum += kern_yy_f[k];
 	float mean = (float)(sum / n_kern);
 	for (int k = 0; k < n_kern; k++)
-		kern_xx_f[k] -= mean;
+		kern_yy_f[k] -= mean;
 
-	// kern_yy_f is transpose(kern_xx_f)
-	for (int z = 0; z < n_kern_y; z++)
-		for (int i = 0; i < n_kern_x; i++)
-			kern_yy_f[z * n_kern_x + i] = kern_xx_f[i * n_kern_x + z];
+	// kern_xx_f is transpose(kern_yy_f)
+	for (int r = 0; r < n_kern_y; r++)
+		for (int c = 0; c < n_kern_x; c++)
+			kern_xx_f[r * n_kern_x + c] = kern_yy_f[c * n_kern_x + r];
 
 }
 
