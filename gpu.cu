@@ -1,4 +1,5 @@
 ﻿#include<iostream>
+#include<cstdlib>
 #include"cuda_runtime.h"
 #include<cuda_runtime_api.h>
 #include"device_launch_parameters.h"
@@ -10,9 +11,11 @@
 #define __CUDACC__
 # define PI 3.14159265358979323846  /* pi */
 
+// print the CUDA error and stop
 static void HandleError(cudaError_t err, const char* file, int line) {
     if (err != cudaSuccess) {
-        std::cout << cudaGetErrorString(err) << "in" << file << "at line" << line;
+        std::cerr << cudaGetErrorString(err) << " in " << file << " at line " << line << std::endl;
+        exit(EXIT_FAILURE);
     }
 }
 #define HANDLE_ERROR( err ) (HandleError( err, __FILE__, __LINE__ )) 
@@ -86,6 +89,8 @@ tira::image<float> convolution_gpu(tira::image<float>& img, float* kernel, int k
 
     // convolving
     dev_conv << < blocks, threads >> > (gpu_output_y, gpu_image, gpu_gKernel, src.width(), y_height, y_width, k_size);
+    HANDLE_ERROR(cudaGetLastError());               // launch errors
+    HANDLE_ERROR(cudaDeviceSynchronize());          // errors while the kernel runs
     
     // copy back the results to main memory
     HANDLE_ERROR(cudaMemcpy(y_output, gpu_output_y, y_size * sizeof(float), cudaMemcpyDeviceToHost));
