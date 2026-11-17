@@ -4,7 +4,6 @@
 #include<cuda_runtime_api.h>
 #include"device_launch_parameters.h"
 #include"tira/image.h"
-#include<tira/image/colormap.h>
 //#include"frangi.h"
 
 #define _USE_MATH_DEFINES
