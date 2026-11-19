@@ -6,7 +6,6 @@
 
 # define PI 3.14159265358979323846  /* pi */
 const bool DEBUG = false;
-const bool USE_GPU = true;
 using namespace std;
 
 tira::image<float> convolution_gpu(tira::image<float>& src, float* kernel, int k_size);
@@ -59,7 +58,8 @@ void make_HKernels(float* kern_xx_f, float* kern_xy_f, float* kern_yy_f, float s
 }
 
 // Run 2D Hessian filter with parameter sigma on src, return 3 channel image, comprising Dxx, Dxy, Dyy.
-tira::image<float> frangi_hessian(tira::image<float> src, float scale) {
+// use_gpu selects the GPU or CPU convolution.
+tira::image<float> frangi_hessian(tira::image<float> src, float scale, bool use_gpu) {
 	
 	int half_kernel = kernel_half(scale);
 	int n_kern_x = 2 * half_kernel + 1;
@@ -82,7 +82,7 @@ tira::image<float> frangi_hessian(tira::image<float> src, float scale) {
 
 	tira::image<float> Dxx, Dxy, Dyy;
 
-	if (USE_GPU) {														// convolving on GPU
+	if (use_gpu) {														// convolving on GPU
 		start = clock();
 		
 		Dxx = convolution_gpu(padded_img, kern_xx_f, n_kern_x);
@@ -194,7 +194,7 @@ int num_scales(float start, float end, float step) {
 
 // Apply full Frangi filter to src.Vesselness is saved in J, scale is saved to scale, vessel angle is saved to directions.
 tira::image<float> frangi(tira::image<float> src, float B, float C, float start, float end,
-	float step) {
+	float step, bool use_gpu = true) {
 
 	vector<tira::image<float>> ALLfiltered;
 	//vector<float> ALLangles;
@@ -207,7 +207,7 @@ tira::image<float> frangi(tira::image<float> src, float B, float C, float start,
 		float scale = start + (cnt - 1) * step;
 		std::cout << "\nScale #" << cnt << " (sigma " << scale << ")" << std::endl;
 		//create 2D hessians
-		tira::image<float> D = frangi_hessian(src, scale);
+		tira::image<float> D = frangi_hessian(src, scale, use_gpu);
 		
 		//correct for scale - D * scale * scale
 		D = mult(mult(D, scale), scale);
@@ -242,13 +242,27 @@ tira::image<float> frangi(tira::image<float> src, float B, float C, float start,
 }
 
 
-int main() {
+// usage: tirafrangi [--cpu | --gpu], GPU is the default
+int main(int argc, char** argv) {
 
     float beta = 1, c = 20, step = 0.5, start = 1, end = 3;
+	bool use_gpu = true;
+	for (int i = 1; i < argc; i++) {
+		std::string arg = argv[i];
+		if (arg == "--cpu")
+			use_gpu = false;
+		else if (arg == "--gpu")
+			use_gpu = true;
+		else {
+			std::cerr << "usage: " << argv[0] << " [--cpu | --gpu]" << std::endl;
+			return 1;
+		}
+	}
 
     tira::image<float> loaded_image("brain.bmp");
 	tira::image<float> img = loaded_image.channel(0);
-	tira::image<float> output_img = frangi(img, beta, c, start, end, step);
+	tira::image<float> output_img = frangi(img, beta, c, start, end, step, use_gpu);
 	tira::colormap::cpu2image(output_img.data(), "result.bmp", output_img.width(), output_img.height(),
 		tira::colormap::cmGrayscale);
+	return 0;
 }
