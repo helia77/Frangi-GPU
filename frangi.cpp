@@ -242,6 +242,8 @@ tira::image<float> frangi(tira::image<float> src, float B, float C, float start,
 }
 
 
+// FRANGI_NO_MAIN leaves out main so the test can link this file
+#ifndef FRANGI_NO_MAIN
 // usage: tirafrangi [--cpu | --gpu], GPU is the default
 int main(int argc, char** argv) {
 
@@ -266,3 +268,4 @@ int main(int argc, char** argv) {
 		tira::colormap::cmGrayscale);
 	return 0;
 }
+#endif

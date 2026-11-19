@@ -43,3 +43,15 @@ add_executable(tirafrangi
 target_link_libraries(tirafrangi
 				${CMAKE_DL_LIBS}
 )
+
+#GPU vs CPU test, builds frangi.cpp without its main
+add_executable(test_gpu_cpu
+				test_gpu_cpu.cpp
+				frangi.cpp
+				gpu.cu
+)
+target_compile_definitions(test_gpu_cpu PRIVATE FRANGI_NO_MAIN)
+
+target_link_libraries(test_gpu_cpu
+				${CMAKE_DL_LIBS}
+)
