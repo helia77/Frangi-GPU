@@ -1,5 +1,11 @@
 #Specify the version being used aswell as the language
-cmake_minimum_required(VERSION "3.22")
+cmake_minimum_required(VERSION "3.24")
+
+#GPU architectures to build for: all that this CUDA version supports, unless set by the user
+#(for example -DCMAKE_CUDA_ARCHITECTURES=86, or native for the card in this machine)
+if ( NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT DEFINED ENV{CUDAARCHS} )
+	set(CMAKE_CUDA_ARCHITECTURES all-major CACHE STRING "CUDA architectures")
+endif()
 
 #Name your project here
 project("tirafrangi" LANGUAGES CXX CUDA)
@@ -11,6 +17,15 @@ set(CMAKE_CXX_STANDARD 20)
 
 
 find_package(TIRA REQUIRED)
+
+#TIRA reads and writes images with CImg, which needs these
+find_package(JPEG REQUIRED)
+find_package(PNG REQUIRED)
+set(IMAGE_LIBS JPEG::JPEG PNG::PNG)
+if ( UNIX )
+	find_package(X11 REQUIRED)
+	list(APPEND IMAGE_LIBS X11::X11)
+endif()
 
 
 #build the executable in the binary directory on MS Visual Studio
@@ -42,6 +57,7 @@ add_executable(tirafrangi
 
 target_link_libraries(tirafrangi
 				${CMAKE_DL_LIBS}
+				${IMAGE_LIBS}
 )
 
 #GPU vs CPU test, builds frangi.cpp without its main
@@ -54,4 +70,8 @@ target_compile_definitions(test_gpu_cpu PRIVATE FRANGI_NO_MAIN)
 
 target_link_libraries(test_gpu_cpu
 				${CMAKE_DL_LIBS}
+				${IMAGE_LIBS}
 )
+
+enable_testing()
+add_test(NAME gpu_vs_cpu COMMAND test_gpu_cpu WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
