@@ -3,6 +3,8 @@
 #include<cstdlib>
 #include<vector>
 #include<algorithm>
+#include<sstream>
+#include<stdexcept>
 #include"tira/image.h"
 #include"tira/volume.h"
 #include"frangi3.h"
@@ -13,11 +15,6 @@ const bool DEBUG = false;
 using namespace std;
 
 tira::image<float> convolution_gpu(tira::image<float>& src, float* kernel, int k_size);
-
-// half width of the Hessian kernels, the Gaussian is cut at 4 sigma
-int kernel_half(float scale) {
-	return (int)ceil(4 * scale);
-}
 
 //construct Hessian kernels to later convolve with the image
 void make_HKernels(float* kern_xx_f, float* kern_xy_f, float* kern_yy_f, float scale) {
@@ -190,8 +187,9 @@ tira::image<float> frangi_eig(tira::image<float> image_3, float beta, float c) {
 // when (end - start) / step is a whole number that float rounding puts just below it.
 int num_scales(float start, float end, float step) {
 	if (step <= 0 || end < start) {
-		std::cerr << "invalid scale range " << start << ":" << step << ":" << end << std::endl;
-		exit(EXIT_FAILURE);
+		std::ostringstream s;
+		s << "invalid scale range " << start << ":" << step << ":" << end;
+		throw std::invalid_argument(s.str());
 	}
 	return (int)floor((end - start) / step + 1e-4) + 1;
 }
@@ -247,108 +245,40 @@ tira::image<float> frangi(tira::image<float> src, float B, float C, float start,
 
 
 // ---------------------------------------- 3D ---------------------------------------- //
-
-// 1D Gaussian (k[0]) and its first (k[1]) and second (k[2]) derivative, 2 * kernel_half(scale) + 1 values each.
-// The 3D Hessian kernels are products of these. k[1] is not flipped, like the 2D kernels.
-std::vector<std::vector<float>> make_kernels1(float scale) {
-	int h = kernel_half(scale);
-	int n = 2 * h + 1;
-	std::vector<std::vector<float>> k(3, std::vector<float>(n));
-
-	double s2 = (double)scale * scale;
-	double sum = 0;
-	for (int x = -h; x <= h; x++) {
-		double g = exp(-x * x / (2 * s2)) / sqrt(2 * PI * s2);
-		k[0][x + h] = (float)g;
-		k[1][x + h] = (float)(g * x / s2);
-		k[2][x + h] = (float)(g * (x * x - s2) / (s2 * s2));
-		sum += k[2][x + h];
-	}
-
-	// make the second derivative sum to 0, then the xx, yy and zz kernels do too
-	for (float& v : k[2])
-		v -= (float)(sum / n);
-	return k;
-}
-
-// convolve src with a 1D kernel along one axis (0 = x, 1 = y, 2 = z), output has the size of src.
-// Indices are clamped to the volume, which is the same as replicate padding.
-tira::volume<float> convolve_axis(tira::volume<float>& src, const std::vector<float>& kernel, int axis) {
-	int X = src.X(), Y = src.Y(), Z = src.Z();
-	int h = (int)kernel.size() / 2;
-	tira::volume<float> dst(X, Y, Z);
-	dst = 0;
-	const float* in = src.data();
-	float* out = dst.data();
-	for (int z = 0; z < Z; z++)
-		for (int y = 0; y < Y; y++) {
-			float* o = out + ((size_t)z * Y + y) * X;
-			for (int i = -h; i <= h; i++) {
-				float w = kernel[i + h];
-				int yi = (axis == 1) ? std::clamp(y + i, 0, Y - 1) : y;
-				int zi = (axis == 2) ? std::clamp(z + i, 0, Z - 1) : z;
-				const float* r = in + ((size_t)zi * Y + yi) * X;
-				if (axis == 0)
-					for (int x = 0; x < X; x++)
-						o[x] += w * r[std::clamp(x + i, 0, X - 1)];
-				else
-					for (int x = 0; x < X; x++)
-						o[x] += w * r[x];
-			}
-		}
-	return dst;
-}
+// The filter itself is in frangi3.cpp and frangi3.cu, these functions wrap it for tira::volume.
 
 // 3D Hessian of src at one scale, returns 6 volumes the size of src (xx, xy, xz, yy, yz, zz)
 std::vector<tira::volume<float>> frangi_hessian3(tira::volume<float>& src, float scale, bool use_gpu) {
-	if (use_gpu)
-		return hessian3_gpu(src, scale);
+	size_t N = src.size();
+	std::vector<float> D(6 * N);
+	hessian3_array(src.data(), D.data(), src.X(), src.Y(), src.Z(), scale, Border::nearest, use_gpu);
 
-	std::vector<std::vector<float>> k = make_kernels1(scale);
-	std::vector<tira::volume<float>> Dx;					// the x pass is shared between components
-	for (int i = 0; i < 3; i++)
-		Dx.push_back(convolve_axis(src, k[i], 0));
-
-	std::vector<tira::volume<float>> D;
-	for (int i = 0; i < 6; i++) {
-		tira::volume<float> Dxy = convolve_axis(Dx[H_ORDER[i][0]], k[H_ORDER[i][1]], 1);
-		D.push_back(convolve_axis(Dxy, k[H_ORDER[i][2]], 2));
-	}
-	return D;
+	std::vector<tira::volume<float>> out(6, tira::volume<float>(src.X(), src.Y(), src.Z()));
+	for (int i = 0; i < 6; i++)
+		std::copy(D.data() + i * N, D.data() + (i + 1) * N, out[i].data());
+	return out;
 }
 
-// 3D Frangi filter, max vesselness over the scales start:step:end (end included).
-// use_gpu selects the GPU or CPU path.
-tira::volume<float> frangi3(tira::volume<float> src, float A, float B, float C, float start, float end,
-	float step, bool use_gpu = true) {
-
-	float alpha = 2 * A * A;
-	float beta = 2 * B * B;
-	float c = 2 * C * C;
-	std::vector<float> scales(num_scales(start, end, step));
-	for (size_t i = 0; i < scales.size(); i++)
-		scales[i] = start + i * step;
+// 3D Frangi filter, max vesselness over a list of scales. See frangi3.h for the options.
+tira::volume<float> frangi3(tira::volume<float> src, float A, float B, float C, const std::vector<float>& scales,
+	bool use_gpu = true, Border border = Border::nearest, bool bright = true) {
 
 	clock_t t0 = clock();
 	tira::volume<float> output(src.X(), src.Y(), src.Z());
-	if (use_gpu)
-		output = frangi3_gpu(src, alpha, beta, c, scales);
-	else {
-		output = 0;
-		float* out = output.data();
-		for (float scale : scales) {
-			std::vector<tira::volume<float>> D = frangi_hessian3(src, scale, false);
-			for (size_t i = 0; i < output.size(); i++) {
-				float H[6];
-				for (int j = 0; j < 6; j++)
-					H[j] = D[j].data()[i] * scale * scale;		// correct for scale
-				out[i] = std::max(out[i], vesselness3(H, alpha, beta, c));
-			}
-		}
-	}
+	frangi3_array(src.data(), output.data(), src.X(), src.Y(), src.Z(), scales, A, B, C, border, bright, use_gpu);
 	std::cout << "Took " << (double)(clock() - t0) / CLOCKS_PER_SEC << " s for " << scales.size()
 		<< " scales on " << (use_gpu ? "GPU" : "CPU") << std::endl;
 	return output;
+}
+
+// the same with the scales start:step:end (end included)
+tira::volume<float> frangi3(tira::volume<float> src, float A, float B, float C, float start, float end,
+	float step, bool use_gpu = true) {
+
+	std::vector<float> scales(num_scales(start, end, step));
+	for (size_t i = 0; i < scales.size(); i++)
+		scales[i] = start + i * step;
+	return frangi3(src, A, B, C, scales, use_gpu);
 }
 
 

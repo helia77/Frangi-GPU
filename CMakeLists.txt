@@ -53,6 +53,8 @@ include_directories(
 add_executable(tirafrangi
 				frangi.cpp
 				gpu.cu
+				frangi3.cpp
+				frangi3.cu
 )
 
 target_link_libraries(tirafrangi
@@ -65,6 +67,8 @@ add_executable(test_gpu_cpu
 				test_gpu_cpu.cpp
 				frangi.cpp
 				gpu.cu
+				frangi3.cpp
+				frangi3.cu
 )
 target_compile_definitions(test_gpu_cpu PRIVATE FRANGI_NO_MAIN)
 

@@ -1,8 +1,10 @@
-// 3D code shared by the CPU path (frangi.cpp) and the GPU path (gpu.cu)
+// 3D Frangi filter on plain float arrays, without TIRA.
+// Volumes are stored x fastest: voxel (x, y, z) is at (z * Y + y) * X + x.
 #pragma once
 #include<cmath>
+#include<new>
+#include<string>
 #include<vector>
-#include"tira/volume.h"
 
 #ifdef __CUDACC__
 #define HOST_DEVICE __host__ __device__
@@ -10,18 +12,54 @@
 #define HOST_DEVICE
 #endif
 
+// values outside the volume: nearest repeats the edge voxel (a a a | a b c d | d d d),
+// reflect mirrors the volume (c b a | a b c d | d c b), the same as in scipy.ndimage
+enum class Border { nearest, reflect };
+
+// thrown when the volume does not fit in GPU memory
+struct GpuMemoryError : std::bad_alloc {
+	std::string message;
+	GpuMemoryError(const std::string& m) : message(m) {}
+	const char* what() const noexcept override { return message.c_str(); }
+};
+
+// Max vesselness of src over the scales, written to out (X * Y * Z values).
+// A, B and C are alpha, beta and c of the filter, 0 is replaced by a tiny positive value.
+// bright = true finds bright vessels on a dark background, false finds dark vessels.
+// Throws std::invalid_argument, GpuMemoryError, or std::runtime_error for other CUDA errors.
+void frangi3_array(const float* src, float* out, int X, int Y, int Z, const std::vector<float>& scales,
+	float A, float B, float C, Border border = Border::nearest, bool bright = true, bool use_gpu = true);
+
+// Hessian of src at one scale, written to D as 6 volumes (xx, xy, xz, yy, yz, zz)
+void hessian3_array(const float* src, float* D, int X, int Y, int Z, float scale,
+	Border border = Border::nearest, bool use_gpu = true);
+
+
+// ---------------------------- shared by frangi3.cpp and frangi3.cu ---------------------------- //
+
 // Hessian components in the order they are stored
 enum { H_XX, H_XY, H_XZ, H_YY, H_YZ, H_ZZ };
 
 // derivative order along x, y and z for each component
 const int H_ORDER[6][3] = { {2, 0, 0}, {1, 1, 0}, {1, 0, 1}, {0, 2, 0}, {0, 1, 1}, {0, 0, 2} };
 
-// frangi.cpp
+// frangi3.cpp
+int kernel_half(float scale);
 std::vector<std::vector<float>> make_kernels1(float scale);
 
-// gpu.cu
-std::vector<tira::volume<float>> hessian3_gpu(tira::volume<float>& src, float scale);
-tira::volume<float> frangi3_gpu(tira::volume<float>& src, float alpha, float beta, float c, const std::vector<float>& scales);
+// frangi3.cu, alpha = 2A^2, beta = 2B^2, c = 2C^2
+void frangi3_gpu(const float* src, float* out, int X, int Y, int Z, const std::vector<float>& scales,
+	float alpha, float beta, float c, Border border, bool bright);
+void hessian3_gpu(const float* src, float* D, int X, int Y, int Z, float scale, Border border);
+
+// index of the voxel used for position p on a line of n voxels, p can be any distance outside
+HOST_DEVICE inline int border_index(int p, int n, Border border) {
+	if (p >= 0 && p < n) return p;
+	if (border == Border::nearest) return p < 0 ? 0 : n - 1;
+	p %= 2 * n;
+	if (p < 0) p += 2 * n;
+	return p < n ? p : 2 * n - 1 - p;
+}
 
 // eigenvalues of the symmetric matrix [a b c; b d e; c e f], closed form
 HOST_DEVICE inline void eig3_symmetric(double a, double b, double c, double d, double e, double f, double l[3]) {
@@ -67,4 +105,15 @@ HOST_DEVICE inline float vesselness3(const float H[6], float alpha, float beta, 
 	double Rb = fabs(l[0]) / sqrt(l[1] * l[2]);					// blob vs line
 	double S2 = l[0] * l[0] + l[1] * l[1] + l[2] * l[2];
 	return (float)((1.0 - exp(-Ra * Ra / alpha)) * exp(-Rb * Rb / beta) * (1.0 - exp(-S2 / c)));
+}
+
+// vesselness of voxel i from the 6 Hessian volumes in D (N voxels each) at one scale
+HOST_DEVICE inline float vesselness3_at(const float* D, size_t N, size_t i, float scale,
+	float alpha, float beta, float c, bool bright) {
+	float H[6];
+	for (int j = 0; j < 6; j++) {
+		H[j] = D[j * N + i] * scale * scale;			// correct for scale
+		if (!bright) H[j] = -H[j];						// dark vessels are bright in the negative
+	}
+	return vesselness3(H, alpha, beta, c);
 }

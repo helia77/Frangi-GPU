@@ -4,7 +4,8 @@
 //
 // usage: test_gpu_cpu [image.bmp]   (default brain.bmp, skipped if the file is missing)
 // The synthetic image (one bright line, one bright blob) always runs.
-// 3D: the same comparison on a synthetic 48 x 40 x 32 volume, for the vesselness and the 6 Hessian components.
+// 3D: the same comparison on a synthetic 48 x 40 x 32 volume, for the vesselness and the 6 Hessian components,
+// then with a reflected border, dark vessels, a list of scales and a volume smaller than the kernels.
 
 #include<iostream>
 #include<fstream>
@@ -12,8 +13,10 @@
 #include<string>
 #include<cmath>
 #include<vector>
+#include<stdexcept>
 #include"tira/image.h"
 #include"tira/volume.h"
+#include"frangi3.h"
 
 tira::image<float> frangi(tira::image<float> src, float B, float C, float start, float end,
 	float step, bool use_gpu);
@@ -129,6 +132,83 @@ bool test_volume(const std::string& name, tira::volume<float>& vol) {
 	return ok;
 }
 
+// CPU vs GPU for every border and vessel color, scales given as a list
+bool test_options(const std::string& name, tira::volume<float>& vol, const std::vector<float>& scales) {
+	int X = vol.X(), Y = vol.Y(), Z = vol.Z();
+	size_t N = vol.size();
+	std::cout << name << " (" << X << " x " << Y << " x " << Z << "), scales";
+	for (float s : scales) std::cout << " " << s;
+	std::cout << std::endl;
+
+	bool ok = true;
+	std::vector<float> cpu(6 * N), gpu(6 * N);
+	for (Border border : { Border::nearest, Border::reflect }) {
+		std::string label = (border == Border::nearest) ? "nearest" : "reflect";
+		for (float s : scales) {
+			hessian3_array(vol.data(), cpu.data(), X, Y, Z, s, border, false);
+			hessian3_array(vol.data(), gpu.data(), X, Y, Z, s, border, true);
+			ok = compare(label + " Hessian " + std::to_string(s).substr(0, 4), cpu.data(), gpu.data(), 6 * N, TOL_H3) && ok;
+		}
+		for (bool bright : { true, false }) {
+			frangi3_array(vol.data(), cpu.data(), X, Y, Z, scales, A3, B3, C, border, bright, false);
+			frangi3_array(vol.data(), gpu.data(), X, Y, Z, scales, A3, B3, C, border, bright, true);
+			ok = compare(label + (bright ? " bright" : " dark"), cpu.data(), gpu.data(), N, TOL3) && ok;
+		}
+	}
+	return ok;
+}
+
+bool check(const std::string& name, bool ok) {
+	std::cout << "  " << name << (ok ? "\tok" : "\tFAIL") << std::endl;
+	return ok;
+}
+
+template<class E, class F> bool throws(F f) {
+	try { f(); }
+	catch (const E&) { return true; }
+	catch (...) {}
+	return false;
+}
+
+// things the CPU vs GPU comparison cannot see, because both paths share the code
+bool test_rules(tira::volume<float>& vol) {
+	std::cout << "border, dark vessels and errors" << std::endl;
+	int X = vol.X(), Y = vol.Y(), Z = vol.Z();
+	size_t N = vol.size();
+
+	// positions -9 .. 12 on the line a b c d
+	std::string nearest, reflect;
+	for (int p = -9; p <= 12; p++) {
+		nearest += "abcd"[border_index(p, 4, Border::nearest)];
+		reflect += "abcd"[border_index(p, 4, Border::reflect)];
+	}
+	bool ok = check("nearest", nearest == "aaaaaaaaaabcdddddddddd");
+	ok = check("reflect", reflect == "aabcddcbaabcddcbaabcdd") && ok;
+
+	std::vector<float> negative(N), a(N), b(N);
+	for (size_t i = 0; i < N; i++)
+		negative[i] = -vol.data()[i];
+	const std::vector<float> scales = { 1, 2 };
+	for (bool gpu : { false, true }) {
+		frangi3_array(vol.data(), a.data(), X, Y, Z, scales, A3, B3, C, Border::nearest, true, gpu);
+		frangi3_array(negative.data(), b.data(), X, Y, Z, scales, A3, B3, C, Border::nearest, false, gpu);
+		ok = check(std::string("dark = bright of the negative, ") + (gpu ? "GPU" : "CPU"), a == b) && ok;
+	}
+
+	auto filter = [&](const std::vector<float>& s, float alpha, int n) {
+		frangi3_array(vol.data(), a.data(), n, n, n, s, alpha, B3, C);
+	};
+	ok = check("no scales", throws<std::invalid_argument>([&] { filter({}, A3, 8); })) && ok;
+	ok = check("scale 0", throws<std::invalid_argument>([&] { filter({ 1, 0 }, A3, 8); })) && ok;
+	ok = check("negative alpha", throws<std::invalid_argument>([&] { filter({ 1 }, -1, 8); })) && ok;
+	ok = check("empty volume", throws<std::invalid_argument>([&] { filter({ 1 }, A3, 0); })) && ok;
+	// 4000^3 needs 2.3 TB, this stops before the volume is read
+	ok = check("too big for the GPU", throws<GpuMemoryError>([&] { filter({ 1 }, A3, 4000); })) && ok;
+	filter({ 1 }, A3, 8);
+	ok = check("works after an error", true) && ok;
+	return ok;
+}
+
 int main(int argc, char** argv) {
 	std::string filename = (argc > 1) ? argv[1] : "brain.bmp";
 	std::cout << "tolerance 2D " << TOL << ", 3D " << TOL3 << ", 3D Hessian " << TOL_H3 << ", B " << B << ", C " << C
@@ -140,6 +220,14 @@ int main(int argc, char** argv) {
 
 	tira::volume<float> syn3 = synthetic3();
 	ok = test_volume("synthetic 3D", syn3) && ok;
+	ok = test_options("3D options", syn3, { 1, 1.7f, 3 }) && ok;
+	tira::volume<float> small(9, 7, 5);					// the kernels reach 4 to 12 voxels to each side
+	for (int z = 0; z < 5; z++)
+		for (int y = 0; y < 7; y++)
+			for (int x = 0; x < 9; x++)
+				small(x, y, z) = syn3(x + 20, y + 16, z + 14);
+	ok = test_options("3D smaller than the kernels", small, { 1, 2, 3 }) && ok;
+	ok = test_rules(syn3) && ok;
 
 	if (std::ifstream(filename).good()) {
 		tira::image<float> loaded(filename);
