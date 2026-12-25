@@ -1,0 +1,52 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the review paper below and the original filter (Frangi et al. 1998)."
+title: "Frangi-GPU"
+abstract: "2D and 3D Frangi vesselness filter in CUDA and C++."
+type: software
+authors:
+  - family-names: Goharbavang
+    given-names: Helya
+license: MIT
+repository-code: "https://github.com/helia77/Frangi-GPU"
+preferred-citation:
+  type: article
+  title: "Segmentation and modeling of large-scale microvascular networks: a survey"
+  authors:
+    - family-names: Goharbavang
+      given-names: Helya
+    - family-names: Ashitkov
+      given-names: "Artem T."
+    - family-names: Pillai
+      given-names: Athira
+    - family-names: Wythe
+      given-names: "Joshua D."
+    - family-names: Chen
+      given-names: Guoning
+    - family-names: Mayerich
+      given-names: David
+  journal: "Frontiers in Bioinformatics"
+  volume: 5
+  start: "1645520"
+  year: 2025
+  doi: 10.3389/fbinf.2025.1645520
+references:
+  - type: conference-paper
+    title: "Multiscale vessel enhancement filtering"
+    authors:
+      - family-names: Frangi
+        given-names: "Alejandro F."
+      - family-names: Niessen
+        given-names: "Wiro J."
+      - family-names: Vincken
+        given-names: "Koen L."
+      - family-names: Viergever
+        given-names: "Max A."
+    collection-title: "Medical Image Computing and Computer-Assisted Intervention (MICCAI'98)"
+    conference:
+      name: "MICCAI'98"
+    publisher:
+      name: Springer
+    start: "130"
+    end: "137"
+    year: 1998
+    doi: 10.1007/BFb0056195

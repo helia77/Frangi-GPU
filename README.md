@@ -1,19 +1,107 @@
-## GPU-based Frangi Filter
+# Frangi-GPU
 
-For loading/modifying images: [TIRA library](https://github.com/STIM-Lab).
+The Frangi vesselness filter in CUDA and C++, for 2D images and 3D volumes. It picks out bright tube-like structures such as blood vessels. It runs on the GPU by default, and there is a CPU version of everything.
 
-GPU code is added for acceleration.
-
- 
 <table>
   <tr>
-    <td>Sample input image:<br>
-   <sub>beta=1, c=20, range=(1:0.5:3) <sub></td>
-     <td>Output image:</td>
+    <td>Input</td>
+    <td>Output (beta = 1, c = 20, scales 1:0.5:3)</td>
   </tr>
   <tr>
-    <td><img src = "brain.bmp" width=300></td>
-    <td><img src = "result.bmp" width=300></td>
+    <td><img src="brain.bmp" width=300></td>
+    <td><img src="result.bmp" width=300></td>
   </tr>
- </table>
+</table>
 
+## What you need
+
+- An NVIDIA GPU and the CUDA toolkit
+- CMake 3.24 or newer and a C++20 compiler
+- libjpeg, libpng and X11, with their headers
+- [TIRA](https://github.com/STIM-Lab/tiralib) at commit `109540e`. Newer versions renamed some functions and do not build with this code.
+
+I tested it on Linux with CUDA 13.5 and GCC 16.2.
+
+## Build
+
+```sh
+git clone https://github.com/STIM-Lab/tiralib.git
+git -C tiralib checkout 109540e
+git clone https://github.com/helia77/Frangi-GPU.git
+cd Frangi-GPU
+export TIRA_ROOT=$PWD/../tiralib
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+```
+
+This builds for every GPU type your CUDA version supports. To build only for the card in your machine, add `-DCMAKE_CUDA_ARCHITECTURES=native`.
+
+## Run
+
+```sh
+cd build
+./tirafrangi
+```
+
+The command line program is 2D only. It reads `brain.bmp` from the current folder and writes `result.bmp`. Use `--cpu` to run it on the CPU. The filter settings are at the top of `main` in `frangi.cpp`.
+
+For 3D, call `frangi3` from `frangi.cpp`:
+
+```cpp
+// alpha, beta, c, then first scale, last scale, step. The last argument picks the GPU (true) or the CPU (false).
+tira::volume<float> out = frangi3(vol, 0.5, 0.5, 20, 1, 3, 0.5, true);
+```
+
+The volume has to fit on the GPU. It takes 40 bytes per voxel, so 640 MB for 256^3.
+
+## Test
+
+From the build folder:
+
+```sh
+ctest --output-on-failure
+```
+
+This runs the 2D and 3D filters on the CPU and the GPU and checks that the results match.
+
+## Speed
+
+`frangi3` with 5 scales (1:0.5:3), median of 5 runs, including the copies to and from the GPU:
+
+| Volume | One CPU thread (Core Ultra 7 265K) | GPU (RTX 3090 Ti) |
+|---|---|---|
+| 128^3 | 1.02 s | 0.017 s |
+| 256^3 | 8.33 s | 0.131 s |
+
+The first GPU call in a program is slower (0.1 to 0.2 s here) because CUDA has to start up.
+
+## Citation
+
+If you use this code, please cite the original filter and our review paper:
+
+```bibtex
+@inproceedings{frangi1998multiscale,
+  title     = {Multiscale vessel enhancement filtering},
+  author    = {Frangi, Alejandro F. and Niessen, Wiro J. and Vincken, Koen L. and Viergever, Max A.},
+  booktitle = {Medical Image Computing and Computer-Assisted Intervention (MICCAI'98)},
+  series    = {Lecture Notes in Computer Science},
+  pages     = {130--137},
+  year      = {1998},
+  publisher = {Springer},
+  doi       = {10.1007/BFb0056195}
+}
+
+@article{goharbavang2025segmentation,
+  title   = {Segmentation and modeling of large-scale microvascular networks: a survey},
+  author  = {Goharbavang, Helya and Ashitkov, Artem T. and Pillai, Athira and Wythe, Joshua D. and Chen, Guoning and Mayerich, David},
+  journal = {Frontiers in Bioinformatics},
+  volume  = {5},
+  pages   = {1645520},
+  year    = {2025},
+  doi     = {10.3389/fbinf.2025.1645520}
+}
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
