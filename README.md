@@ -8,8 +8,8 @@ The Frangi vesselness filter in CUDA and C++, for 2D images and 3D volumes. It p
     <td>Output (beta = 1, c = 20, scales 1:0.5:3)</td>
   </tr>
   <tr>
-    <td><img src="brain.bmp" width=300></td>
-    <td><img src="result.bmp" width=300></td>
+    <td><img src="https://raw.githubusercontent.com/helia77/Frangi-GPU/main/brain.bmp" width=300></td>
+    <td><img src="https://raw.githubusercontent.com/helia77/Frangi-GPU/main/result.bmp" width=300></td>
   </tr>
 </table>
 
@@ -24,7 +24,15 @@ I tested it on Linux with CUDA 13.5 and GCC 16.2.
 
 ## Python
 
-The 3D filter is also a Python package. Installing it compiles the code, so you need the CUDA toolkit, but not TIRA or the image libraries.
+The 3D filter is also a Python package:
+
+```
+pip install frangi-gpu
+```
+
+There are no prebuilt wheels yet, so pip compiles the code. This needs the CUDA toolkit and a C++ compiler, but not TIRA or the image libraries. If pip cannot find `nvcc`, add it to the `PATH` or set `CUDA_PATH` to the folder of the toolkit.
+
+To install the latest version from GitHub:
 
 ```
 pip install git+https://github.com/helia77/Frangi-GPU.git
@@ -135,4 +143,4 @@ If you use this code, please cite the original filter and our review paper:
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](https://github.com/helia77/Frangi-GPU/blob/main/LICENSE).
