@@ -1,7 +1,10 @@
 #define _USE_MATH_DEFINES
 #include<iostream>
 #include<cstdlib>
+#include<vector>
+#include<algorithm>
 #include"tira/image.h"
+#include"tira/volume.h"
 #include<tira/image/colormap.h>
 
 # define PI 3.14159265358979323846  /* pi */
@@ -239,6 +242,178 @@ tira::image<float> frangi(tira::image<float> src, float B, float C, float start,
 	
 	//return mult(output_image, 255);
 	return output_image;
+}
+
+
+// ---------------------------------------- 3D ---------------------------------------- //
+
+// Hessian components in the order used for kernels and filtered volumes
+enum { H_XX, H_XY, H_XZ, H_YY, H_YZ, H_ZZ };
+
+// 3D Hessian kernels, n^3 values each with n = 2 * kernel_half(scale) + 1,
+// stored x fastest: index [(z * n + y) * n + x]
+std::vector<std::vector<float>> make_HKernels3(float scale) {
+	int h = kernel_half(scale);
+	int n = 2 * h + 1;
+	std::vector<std::vector<float>> k(6, std::vector<float>(n * n * n));
+
+	float s2 = scale * scale;
+	// second derivatives of the 3D Gaussian: G * (x^2 - s^2) / s^4 and G * x * y / s^4
+	float norm = 1.0f / (pow(2.0f * (float)PI, 1.5f) * s2 * s2 * s2 * scale);
+	for (int z = -h; z <= h; z++)
+		for (int y = -h; y <= h; y++)
+			for (int x = -h; x <= h; x++) {
+				int i = ((z + h) * n + (y + h)) * n + (x + h);
+				float g = norm * exp(-(float)(x * x + y * y + z * z) / (2.0f * s2));
+				k[H_XX][i] = g * (x * x - s2);
+				k[H_XY][i] = g * (x * y);
+				k[H_XZ][i] = g * (x * z);
+				k[H_YZ][i] = g * (y * z);
+			}
+
+	// make the xx kernel sum to 0, as in 2D
+	double sum = 0;
+	for (float v : k[H_XX])
+		sum += v;
+	float mean = (float)(sum / k[H_XX].size());
+	for (float& v : k[H_XX])
+		v -= mean;
+
+	// yy and zz are the xx kernel with the axes swapped
+	for (int z = 0; z < n; z++)
+		for (int y = 0; y < n; y++)
+			for (int x = 0; x < n; x++) {
+				k[H_YY][(z * n + y) * n + x] = k[H_XX][(z * n + x) * n + y];
+				k[H_ZZ][(z * n + y) * n + x] = k[H_XX][(x * n + y) * n + z];
+			}
+	return k;
+}
+
+// pad the volume by w voxels on every side, copying the nearest edge voxel
+tira::volume<float> pad_replicate3(tira::volume<float>& src, int w) {
+	int X = src.X(), Y = src.Y(), Z = src.Z();
+	tira::volume<float> out(X + 2 * w, Y + 2 * w, Z + 2 * w);
+	for (int z = 0; z < (int)out.Z(); z++)
+		for (int y = 0; y < (int)out.Y(); y++)
+			for (int x = 0; x < (int)out.X(); x++)
+				out(x, y, z) = src(std::clamp(x - w, 0, X - 1), std::clamp(y - w, 0, Y - 1), std::clamp(z - w, 0, Z - 1));
+	return out;
+}
+
+// valid region convolution on the CPU (kernel not flipped, as in 2D): output is (X - n + 1, Y - n + 1, Z - n + 1)
+tira::volume<float> convolution_cpu3(tira::volume<float>& src, const float* kernel, int n) {
+	int X = src.X(), Y = src.Y();
+	tira::volume<float> out(src.X() - n + 1, src.Y() - n + 1, src.Z() - n + 1);
+	const float* in = src.data();
+	for (int z = 0; z < (int)out.Z(); z++)
+		for (int y = 0; y < (int)out.Y(); y++)
+			for (int x = 0; x < (int)out.X(); x++) {
+				float conv = 0;
+				for (int kz = 0; kz < n; kz++)
+					for (int ky = 0; ky < n; ky++)
+						for (int kx = 0; kx < n; kx++)
+							conv += in[((size_t)(z + kz) * Y + (y + ky)) * X + (x + kx)] * kernel[(kz * n + ky) * n + kx];
+				out(x, y, z) = conv;
+			}
+	return out;
+}
+
+// 3D Hessian of src at one scale, returns 6 volumes the size of src (xx, xy, xz, yy, yz, zz)
+std::vector<tira::volume<float>> frangi_hessian3(tira::volume<float>& src, float scale) {
+	int h = kernel_half(scale);
+	int n = 2 * h + 1;
+	std::vector<std::vector<float>> kernels = make_HKernels3(scale);
+	tira::volume<float> padded = pad_replicate3(src, h);
+
+	clock_t start = clock();
+	std::vector<tira::volume<float>> D;
+	for (int i = 0; i < 6; i++)
+		D.push_back(convolution_cpu3(padded, kernels[i].data(), n));
+	clock_t stop = clock();
+	std::cout << "Took " << (double)(stop - start) / CLOCKS_PER_SEC << " s to convolve on CPU" << std::endl;
+	return D;
+}
+
+// eigenvalues of the symmetric matrix [a b c; b d e; c e f], closed form
+void eig3_symmetric(double a, double b, double c, double d, double e, double f, double l[3]) {
+	double p1 = b * b + c * c + e * e;
+	if (p1 == 0) {
+		l[0] = a; l[1] = d; l[2] = f;
+		return;
+	}
+	double q = (a + d + f) / 3;
+	double p = sqrt(((a - q) * (a - q) + (d - q) * (d - q) + (f - q) * (f - q) + 2 * p1) / 6);
+	// B = (A - q I) / p, r = det(B) / 2
+	double ba = (a - q) / p, bd = (d - q) / p, bf = (f - q) / p;
+	double bb = b / p, bc = c / p, be = e / p;
+	double r = (ba * (bd * bf - be * be) - bb * (bb * bf - be * bc) + bc * (bb * be - bd * bc)) / 2;
+	r = std::clamp(r, -1.0, 1.0);
+	double phi = acos(r) / 3;
+	l[0] = q + 2 * p * cos(phi);
+	l[2] = q + 2 * p * cos(phi + 2 * PI / 3);
+	l[1] = 3 * q - l[0] - l[2];
+}
+
+// 3D vesselness from the Hessian volumes, alpha = 2A^2, beta = 2B^2, c = 2C^2
+tira::volume<float> frangi_eig3(std::vector<tira::volume<float>>& D, float alpha, float beta, float c) {
+	tira::volume<float> output(D[0].X(), D[0].Y(), D[0].Z());
+	size_t N = output.size();
+	float* out = output.data();
+	for (size_t i = 0; i < N; i++) {
+		double l[3];
+		eig3_symmetric(D[H_XX].data()[i], D[H_XY].data()[i], D[H_XZ].data()[i],
+			D[H_YY].data()[i], D[H_YZ].data()[i], D[H_ZZ].data()[i], l);
+
+		// sort by absolute value, |lambda1| <= |lambda2| <= |lambda3|
+		std::sort(l, l + 3, [](double u, double v) { return std::abs(u) < std::abs(v); });
+		double lambda1 = l[0], lambda2 = l[1], lambda3 = l[2];
+
+		// bright vessels need lambda2 < 0 and lambda3 < 0
+		if (lambda2 >= 0 || lambda3 >= 0) {
+			out[i] = 0.0f;
+			continue;
+		}
+		double Ra = lambda2 / lambda3;									// plate vs line
+		double Rb = std::abs(lambda1) / sqrt(lambda2 * lambda3);		// blob vs line
+		double S2 = lambda1 * lambda1 + lambda2 * lambda2 + lambda3 * lambda3;
+		out[i] = (float)((1.0 - exp(-Ra * Ra / alpha)) * exp(-Rb * Rb / beta) * (1.0 - exp(-S2 / c)));
+	}
+	return output;
+}
+
+// 3D Frangi filter, max vesselness over the scales start:step:end (end included)
+tira::volume<float> frangi3(tira::volume<float> src, float A, float B, float C, float start, float end, float step) {
+
+	float alpha = 2 * A * A;
+	float beta = 2 * B * B;
+	float c = 2 * C * C;
+	int n_scales = num_scales(start, end, step);
+
+	tira::volume<float> output(src.X(), src.Y(), src.Z());
+	output = 0;
+	for (int cnt = 1; cnt <= n_scales; cnt++) {
+		float scale = start + (cnt - 1) * step;
+		std::cout << "\nScale #" << cnt << " (sigma " << scale << ")" << std::endl;
+		std::vector<tira::volume<float>> D = frangi_hessian3(src, scale);
+
+		// correct for scale - D * scale * scale
+		for (tira::volume<float>& d : D) {
+			float* p = d.data();
+			for (size_t i = 0; i < d.size(); i++)
+				p[i] = p[i] * scale * scale;
+		}
+
+		tira::volume<float> filtered = frangi_eig3(D, alpha, beta, c);
+		std::cout << "Filter number " << cnt << ": \n\t min: " << filtered.minv() << "\t max: " << filtered.maxv() << std::endl;
+
+		// element-wise maximum across scales
+		float* o = output.data();
+		float* f = filtered.data();
+		for (size_t i = 0; i < output.size(); i++)
+			if (f[i] > o[i])
+				o[i] = f[i];
+	}
+	return output;
 }
 
 
