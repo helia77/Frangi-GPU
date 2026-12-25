@@ -10,7 +10,6 @@
 #include"frangi3.h"
 #include<tira/image/colormap.h>
 
-# define PI 3.14159265358979323846  /* pi */
 const bool DEBUG = false;
 using namespace std;
 
@@ -26,16 +25,18 @@ void make_HKernels(float* kern_xx_f, float* kern_xy_f, float* kern_yy_f, float s
 	// the same order the GPU and CPU convolutions read them
 	int i = 0, j = 0;
 	float s2 = scale * scale;
-	float s6 = s2 * s2 * s2;
-	float half_PI_s6 = 1.0f / (2.0f * (float)PI * s6);
+	double sum_g = 0;						// sum of the 1D Gaussian, its square makes the 2D samples sum to 1
+	for (int x = -half_kernel; x <= half_kernel; x++)
+		sum_g += exp(-x * x / (2.0 * s2));
+	float norm = (float)(1.0 / (sum_g * sum_g * s2 * s2));
 	float y2{};
 	for (int y = -half_kernel; y <= half_kernel; y++) {
 		j = 0;
 		y2 = y * y;
 		for (int x = -half_kernel; x <= half_kernel; x++) {
 			float x2 = x * x;
-			kern_yy_f[i * n_kern_x + j] = half_PI_s6 * (y2 - s2) * exp(-(x2 + y2) / (2.0f * s2));
-			kern_xy_f[i * n_kern_x + j] = half_PI_s6 * (x * y) * exp(-(x2 + y2) / (2.0f * s2));
+			kern_yy_f[i * n_kern_x + j] = norm * (y2 - s2) * exp(-(x2 + y2) / (2.0f * s2));
+			kern_xy_f[i * n_kern_x + j] = norm * (x * y) * exp(-(x2 + y2) / (2.0f * s2));
 			j++;
 		}
 		i++;

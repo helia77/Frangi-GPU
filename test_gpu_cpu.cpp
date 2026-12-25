@@ -6,6 +6,7 @@
 // The synthetic image (one bright line, one bright blob) always runs.
 // 3D: the same comparison on a synthetic 48 x 40 x 32 volume, for the vesselness and the 6 Hessian components,
 // then with a reflected border, dark vessels, a list of scales and a volume smaller than the kernels.
+// The kernels: the Gaussian sums to 1, the second derivatives sum to 0.
 
 #include<iostream>
 #include<fstream>
@@ -21,13 +22,15 @@
 tira::image<float> frangi(tira::image<float> src, float B, float C, float start, float end,
 	float step, bool use_gpu);
 int num_scales(float start, float end, float step);
+void make_HKernels(float* kern_xx_f, float* kern_xy_f, float* kern_yy_f, float scale);
 std::vector<tira::volume<float>> frangi_hessian3(tira::volume<float>& src, float scale, bool use_gpu);
 tira::volume<float> frangi3(tira::volume<float> src, float A, float B, float C, float start, float end,
 	float step, bool use_gpu);
 
 const float TOL = 1e-5f;							// vesselness is in [0, 1], measured max difference 5.4e-7
-const float TOL3 = 1e-5f;							// 3D vesselness, measured max difference 4.2e-7
-const float TOL_H3 = 1e-4f;							// 3D Hessian, measured 1.1e-5 (largest value 32)
+const float TOL3 = 1e-5f;							// 3D vesselness, measured max difference 3.3e-7
+const float TOL_H3 = 1e-4f;							// 3D Hessian, measured 1.5e-5 (largest value 32)
+const double TOL_K = 1e-6;							// kernel sums
 const float A3 = 0.5, B3 = 0.5;						// 3D alpha and beta, C and the scales are shared
 const float B = 1, C = 20, START = 1, END = 3, STEP = 0.5;
 
@@ -163,6 +166,50 @@ bool check(const std::string& name, bool ok) {
 	return ok;
 }
 
+// the sampled Gaussian must sum to 1 and the second derivative kernels to 0, also at small scales
+bool test_kernels() {
+	std::cout << "kernels" << std::endl;
+	bool ok = true;
+	for (float s : { 0.3f, 0.5f, 1.0f, 1.7f, 2.0f, 3.0f }) {
+		std::string label = "sigma " + std::to_string(s).substr(0, 4);
+		int h = kernel_half(s), n = 2 * h + 1;
+
+		// 1D kernels of the 3D filter
+		std::vector<std::vector<float>> k = make_kernels1(s);
+		double sum0 = 0, sum2 = 0;
+		for (int i = 0; i < n; i++) {
+			sum0 += k[0][i];
+			sum2 += k[2][i];
+		}
+
+		// 2D kernels: sum(kern_xy * x * y) is (m / s^2)^2 times the sum of the 2D Gaussian,
+		// where m is the variance of the samples
+		std::vector<float> xx(n * n), xy(n * n), yy(n * n);
+		make_HKernels(xx.data(), xy.data(), yy.data(), s);
+		double g_sum = 0, m = 0, sum_xx = 0, sum_yy = 0, sum_xy = 0;
+		for (int y = -h; y <= h; y++) {
+			double g = exp(-y * y / (2.0 * s * s));
+			g_sum += g;
+			m += g * y * y;
+			for (int x = -h; x <= h; x++) {
+				int i = (y + h) * n + x + h;
+				sum_xx += xx[i];
+				sum_yy += yy[i];
+				sum_xy += (double)xy[i] * x * y;
+			}
+		}
+		m /= g_sum * s * s;
+		double sum_2d = sum_xy / (m * m);
+
+		std::cout << "  " << label << "\tGaussian sum - 1: 1D " << sum0 - 1 << ", 2D " << sum_2d - 1
+			<< "\tsecond derivative sum: 1D " << sum2 << ", 2D " << sum_xx << " " << sum_yy << std::endl;
+		ok = check(label + " Gaussian 1D", std::abs(sum0 - 1) < TOL_K) && ok;
+		ok = check(label + " Gaussian 2D", std::abs(sum_2d - 1) < TOL_K) && ok;
+		ok = check(label + " second derivative", std::abs(sum2) < TOL_K && std::abs(sum_xx) < TOL_K && std::abs(sum_yy) < TOL_K) && ok;
+	}
+	return ok;
+}
+
 template<class E, class F> bool throws(F f) {
 	try { f(); }
 	catch (const E&) { return true; }
@@ -214,7 +261,7 @@ int main(int argc, char** argv) {
 	std::cout << "tolerance 2D " << TOL << ", 3D " << TOL3 << ", 3D Hessian " << TOL_H3 << ", B " << B << ", C " << C
 		<< ", scales " << START << ":" << STEP << ":" << END << std::endl;
 
-	bool ok = true;
+	bool ok = test_kernels();
 	tira::image<float> syn = synthetic();
 	ok = test_image("synthetic", syn) && ok;
 

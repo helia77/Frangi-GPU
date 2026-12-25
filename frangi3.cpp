@@ -4,8 +4,6 @@
 #include<stdexcept>
 #include"frangi3.h"
 
-static const double pi = 3.14159265358979323846;
-
 // half width of the kernels, the Gaussian is cut at 4 sigma
 int kernel_half(float scale) {
 	return (int)ceil(4 * scale);
@@ -19,9 +17,13 @@ std::vector<std::vector<float>> make_kernels1(float scale) {
 	std::vector<std::vector<float>> k(3, std::vector<float>(n));
 
 	double s2 = (double)scale * scale;
+	double sum_g = 0;									// divide by this, so the samples sum to 1 at any scale
+	for (int x = -h; x <= h; x++)
+		sum_g += exp(-x * x / (2 * s2));
+
 	double sum = 0;
 	for (int x = -h; x <= h; x++) {
-		double g = exp(-x * x / (2 * s2)) / sqrt(2 * pi * s2);
+		double g = exp(-x * x / (2 * s2)) / sum_g;
 		k[0][x + h] = (float)g;
 		k[1][x + h] = (float)(g * x / s2);
 		k[2][x + h] = (float)(g * (x * x - s2) / (s2 * s2));
