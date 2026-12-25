@@ -5,6 +5,7 @@
 #include<algorithm>
 #include"tira/image.h"
 #include"tira/volume.h"
+#include"frangi3.h"
 #include<tira/image/colormap.h>
 
 # define PI 3.14159265358979323846  /* pi */
@@ -247,12 +248,6 @@ tira::image<float> frangi(tira::image<float> src, float B, float C, float start,
 
 // ---------------------------------------- 3D ---------------------------------------- //
 
-// Hessian components in the order they are stored
-enum { H_XX, H_XY, H_XZ, H_YY, H_YZ, H_ZZ };
-
-// derivative order along x, y and z for each component
-const int H_ORDER[6][3] = { {2, 0, 0}, {1, 1, 0}, {1, 0, 1}, {0, 2, 0}, {0, 1, 1}, {0, 0, 2} };
-
 // 1D Gaussian (k[0]) and its first (k[1]) and second (k[2]) derivative, 2 * kernel_half(scale) + 1 values each.
 // The 3D Hessian kernels are products of these. k[1] is not flipped, like the 2D kernels.
 std::vector<std::vector<float>> make_kernels1(float scale) {
@@ -305,10 +300,11 @@ tira::volume<float> convolve_axis(tira::volume<float>& src, const std::vector<fl
 }
 
 // 3D Hessian of src at one scale, returns 6 volumes the size of src (xx, xy, xz, yy, yz, zz)
-std::vector<tira::volume<float>> frangi_hessian3(tira::volume<float>& src, float scale) {
-	std::vector<std::vector<float>> k = make_kernels1(scale);
+std::vector<tira::volume<float>> frangi_hessian3(tira::volume<float>& src, float scale, bool use_gpu) {
+	if (use_gpu)
+		return hessian3_gpu(src, scale);
 
-	clock_t start = clock();
+	std::vector<std::vector<float>> k = make_kernels1(scale);
 	std::vector<tira::volume<float>> Dx;					// the x pass is shared between components
 	for (int i = 0; i < 3; i++)
 		Dx.push_back(convolve_axis(src, k[i], 0));
@@ -318,90 +314,40 @@ std::vector<tira::volume<float>> frangi_hessian3(tira::volume<float>& src, float
 		tira::volume<float> Dxy = convolve_axis(Dx[H_ORDER[i][0]], k[H_ORDER[i][1]], 1);
 		D.push_back(convolve_axis(Dxy, k[H_ORDER[i][2]], 2));
 	}
-	clock_t stop = clock();
-	std::cout << "Took " << (double)(stop - start) / CLOCKS_PER_SEC << " s to convolve on CPU" << std::endl;
 	return D;
 }
 
-// eigenvalues of the symmetric matrix [a b c; b d e; c e f], closed form
-void eig3_symmetric(double a, double b, double c, double d, double e, double f, double l[3]) {
-	double p1 = b * b + c * c + e * e;
-	if (p1 == 0) {
-		l[0] = a; l[1] = d; l[2] = f;
-		return;
-	}
-	double q = (a + d + f) / 3;
-	double p = sqrt(((a - q) * (a - q) + (d - q) * (d - q) + (f - q) * (f - q) + 2 * p1) / 6);
-	// B = (A - q I) / p, r = det(B) / 2
-	double ba = (a - q) / p, bd = (d - q) / p, bf = (f - q) / p;
-	double bb = b / p, bc = c / p, be = e / p;
-	double r = (ba * (bd * bf - be * be) - bb * (bb * bf - be * bc) + bc * (bb * be - bd * bc)) / 2;
-	r = std::clamp(r, -1.0, 1.0);
-	double phi = acos(r) / 3;
-	l[0] = q + 2 * p * cos(phi);
-	l[2] = q + 2 * p * cos(phi + 2 * PI / 3);
-	l[1] = 3 * q - l[0] - l[2];
-}
-
-// 3D vesselness from the Hessian volumes, alpha = 2A^2, beta = 2B^2, c = 2C^2
-tira::volume<float> frangi_eig3(std::vector<tira::volume<float>>& D, float alpha, float beta, float c) {
-	tira::volume<float> output(D[0].X(), D[0].Y(), D[0].Z());
-	size_t N = output.size();
-	float* out = output.data();
-	for (size_t i = 0; i < N; i++) {
-		double l[3];
-		eig3_symmetric(D[H_XX].data()[i], D[H_XY].data()[i], D[H_XZ].data()[i],
-			D[H_YY].data()[i], D[H_YZ].data()[i], D[H_ZZ].data()[i], l);
-
-		// sort by absolute value, |lambda1| <= |lambda2| <= |lambda3|
-		std::sort(l, l + 3, [](double u, double v) { return std::abs(u) < std::abs(v); });
-		double lambda1 = l[0], lambda2 = l[1], lambda3 = l[2];
-
-		// bright vessels need lambda2 < 0 and lambda3 < 0
-		if (lambda2 >= 0 || lambda3 >= 0) {
-			out[i] = 0.0f;
-			continue;
-		}
-		double Ra = lambda2 / lambda3;									// plate vs line
-		double Rb = std::abs(lambda1) / sqrt(lambda2 * lambda3);		// blob vs line
-		double S2 = lambda1 * lambda1 + lambda2 * lambda2 + lambda3 * lambda3;
-		out[i] = (float)((1.0 - exp(-Ra * Ra / alpha)) * exp(-Rb * Rb / beta) * (1.0 - exp(-S2 / c)));
-	}
-	return output;
-}
-
-// 3D Frangi filter, max vesselness over the scales start:step:end (end included)
-tira::volume<float> frangi3(tira::volume<float> src, float A, float B, float C, float start, float end, float step) {
+// 3D Frangi filter, max vesselness over the scales start:step:end (end included).
+// use_gpu selects the GPU or CPU path.
+tira::volume<float> frangi3(tira::volume<float> src, float A, float B, float C, float start, float end,
+	float step, bool use_gpu = true) {
 
 	float alpha = 2 * A * A;
 	float beta = 2 * B * B;
 	float c = 2 * C * C;
-	int n_scales = num_scales(start, end, step);
+	std::vector<float> scales(num_scales(start, end, step));
+	for (size_t i = 0; i < scales.size(); i++)
+		scales[i] = start + i * step;
 
+	clock_t t0 = clock();
 	tira::volume<float> output(src.X(), src.Y(), src.Z());
-	output = 0;
-	for (int cnt = 1; cnt <= n_scales; cnt++) {
-		float scale = start + (cnt - 1) * step;
-		std::cout << "\nScale #" << cnt << " (sigma " << scale << ")" << std::endl;
-		std::vector<tira::volume<float>> D = frangi_hessian3(src, scale);
-
-		// correct for scale - D * scale * scale
-		for (tira::volume<float>& d : D) {
-			float* p = d.data();
-			for (size_t i = 0; i < d.size(); i++)
-				p[i] = p[i] * scale * scale;
+	if (use_gpu)
+		output = frangi3_gpu(src, alpha, beta, c, scales);
+	else {
+		output = 0;
+		float* out = output.data();
+		for (float scale : scales) {
+			std::vector<tira::volume<float>> D = frangi_hessian3(src, scale, false);
+			for (size_t i = 0; i < output.size(); i++) {
+				float H[6];
+				for (int j = 0; j < 6; j++)
+					H[j] = D[j].data()[i] * scale * scale;		// correct for scale
+				out[i] = std::max(out[i], vesselness3(H, alpha, beta, c));
+			}
 		}
-
-		tira::volume<float> filtered = frangi_eig3(D, alpha, beta, c);
-		std::cout << "Filter number " << cnt << ": \n\t min: " << filtered.minv() << "\t max: " << filtered.maxv() << std::endl;
-
-		// element-wise maximum across scales
-		float* o = output.data();
-		float* f = filtered.data();
-		for (size_t i = 0; i < output.size(); i++)
-			if (f[i] > o[i])
-				o[i] = f[i];
 	}
+	std::cout << "Took " << (double)(clock() - t0) / CLOCKS_PER_SEC << " s for " << scales.size()
+		<< " scales on " << (use_gpu ? "GPU" : "CPU") << std::endl;
 	return output;
 }
 
