@@ -247,88 +247,77 @@ tira::image<float> frangi(tira::image<float> src, float B, float C, float start,
 
 // ---------------------------------------- 3D ---------------------------------------- //
 
-// Hessian components in the order used for kernels and filtered volumes
+// Hessian components in the order they are stored
 enum { H_XX, H_XY, H_XZ, H_YY, H_YZ, H_ZZ };
 
-// 3D Hessian kernels, n^3 values each with n = 2 * kernel_half(scale) + 1,
-// stored x fastest: index [(z * n + y) * n + x]
-std::vector<std::vector<float>> make_HKernels3(float scale) {
+// derivative order along x, y and z for each component
+const int H_ORDER[6][3] = { {2, 0, 0}, {1, 1, 0}, {1, 0, 1}, {0, 2, 0}, {0, 1, 1}, {0, 0, 2} };
+
+// 1D Gaussian (k[0]) and its first (k[1]) and second (k[2]) derivative, 2 * kernel_half(scale) + 1 values each.
+// The 3D Hessian kernels are products of these. k[1] is not flipped, like the 2D kernels.
+std::vector<std::vector<float>> make_kernels1(float scale) {
 	int h = kernel_half(scale);
 	int n = 2 * h + 1;
-	std::vector<std::vector<float>> k(6, std::vector<float>(n * n * n));
+	std::vector<std::vector<float>> k(3, std::vector<float>(n));
 
-	float s2 = scale * scale;
-	// second derivatives of the 3D Gaussian: G * (x^2 - s^2) / s^4 and G * x * y / s^4
-	float norm = 1.0f / (pow(2.0f * (float)PI, 1.5f) * s2 * s2 * s2 * scale);
-	for (int z = -h; z <= h; z++)
-		for (int y = -h; y <= h; y++)
-			for (int x = -h; x <= h; x++) {
-				int i = ((z + h) * n + (y + h)) * n + (x + h);
-				float g = norm * exp(-(float)(x * x + y * y + z * z) / (2.0f * s2));
-				k[H_XX][i] = g * (x * x - s2);
-				k[H_XY][i] = g * (x * y);
-				k[H_XZ][i] = g * (x * z);
-				k[H_YZ][i] = g * (y * z);
-			}
-
-	// make the xx kernel sum to 0, as in 2D
+	double s2 = (double)scale * scale;
 	double sum = 0;
-	for (float v : k[H_XX])
-		sum += v;
-	float mean = (float)(sum / k[H_XX].size());
-	for (float& v : k[H_XX])
-		v -= mean;
+	for (int x = -h; x <= h; x++) {
+		double g = exp(-x * x / (2 * s2)) / sqrt(2 * PI * s2);
+		k[0][x + h] = (float)g;
+		k[1][x + h] = (float)(g * x / s2);
+		k[2][x + h] = (float)(g * (x * x - s2) / (s2 * s2));
+		sum += k[2][x + h];
+	}
 
-	// yy and zz are the xx kernel with the axes swapped
-	for (int z = 0; z < n; z++)
-		for (int y = 0; y < n; y++)
-			for (int x = 0; x < n; x++) {
-				k[H_YY][(z * n + y) * n + x] = k[H_XX][(z * n + x) * n + y];
-				k[H_ZZ][(z * n + y) * n + x] = k[H_XX][(x * n + y) * n + z];
-			}
+	// make the second derivative sum to 0, then the xx, yy and zz kernels do too
+	for (float& v : k[2])
+		v -= (float)(sum / n);
 	return k;
 }
 
-// pad the volume by w voxels on every side, copying the nearest edge voxel
-tira::volume<float> pad_replicate3(tira::volume<float>& src, int w) {
+// convolve src with a 1D kernel along one axis (0 = x, 1 = y, 2 = z), output has the size of src.
+// Indices are clamped to the volume, which is the same as replicate padding.
+tira::volume<float> convolve_axis(tira::volume<float>& src, const std::vector<float>& kernel, int axis) {
 	int X = src.X(), Y = src.Y(), Z = src.Z();
-	tira::volume<float> out(X + 2 * w, Y + 2 * w, Z + 2 * w);
-	for (int z = 0; z < (int)out.Z(); z++)
-		for (int y = 0; y < (int)out.Y(); y++)
-			for (int x = 0; x < (int)out.X(); x++)
-				out(x, y, z) = src(std::clamp(x - w, 0, X - 1), std::clamp(y - w, 0, Y - 1), std::clamp(z - w, 0, Z - 1));
-	return out;
-}
-
-// valid region convolution on the CPU (kernel not flipped, as in 2D): output is (X - n + 1, Y - n + 1, Z - n + 1)
-tira::volume<float> convolution_cpu3(tira::volume<float>& src, const float* kernel, int n) {
-	int X = src.X(), Y = src.Y();
-	tira::volume<float> out(src.X() - n + 1, src.Y() - n + 1, src.Z() - n + 1);
+	int h = (int)kernel.size() / 2;
+	tira::volume<float> dst(X, Y, Z);
+	dst = 0;
 	const float* in = src.data();
-	for (int z = 0; z < (int)out.Z(); z++)
-		for (int y = 0; y < (int)out.Y(); y++)
-			for (int x = 0; x < (int)out.X(); x++) {
-				float conv = 0;
-				for (int kz = 0; kz < n; kz++)
-					for (int ky = 0; ky < n; ky++)
-						for (int kx = 0; kx < n; kx++)
-							conv += in[((size_t)(z + kz) * Y + (y + ky)) * X + (x + kx)] * kernel[(kz * n + ky) * n + kx];
-				out(x, y, z) = conv;
+	float* out = dst.data();
+	for (int z = 0; z < Z; z++)
+		for (int y = 0; y < Y; y++) {
+			float* o = out + ((size_t)z * Y + y) * X;
+			for (int i = -h; i <= h; i++) {
+				float w = kernel[i + h];
+				int yi = (axis == 1) ? std::clamp(y + i, 0, Y - 1) : y;
+				int zi = (axis == 2) ? std::clamp(z + i, 0, Z - 1) : z;
+				const float* r = in + ((size_t)zi * Y + yi) * X;
+				if (axis == 0)
+					for (int x = 0; x < X; x++)
+						o[x] += w * r[std::clamp(x + i, 0, X - 1)];
+				else
+					for (int x = 0; x < X; x++)
+						o[x] += w * r[x];
 			}
-	return out;
+		}
+	return dst;
 }
 
 // 3D Hessian of src at one scale, returns 6 volumes the size of src (xx, xy, xz, yy, yz, zz)
 std::vector<tira::volume<float>> frangi_hessian3(tira::volume<float>& src, float scale) {
-	int h = kernel_half(scale);
-	int n = 2 * h + 1;
-	std::vector<std::vector<float>> kernels = make_HKernels3(scale);
-	tira::volume<float> padded = pad_replicate3(src, h);
+	std::vector<std::vector<float>> k = make_kernels1(scale);
 
 	clock_t start = clock();
+	std::vector<tira::volume<float>> Dx;					// the x pass is shared between components
+	for (int i = 0; i < 3; i++)
+		Dx.push_back(convolve_axis(src, k[i], 0));
+
 	std::vector<tira::volume<float>> D;
-	for (int i = 0; i < 6; i++)
-		D.push_back(convolution_cpu3(padded, kernels[i].data(), n));
+	for (int i = 0; i < 6; i++) {
+		tira::volume<float> Dxy = convolve_axis(Dx[H_ORDER[i][0]], k[H_ORDER[i][1]], 1);
+		D.push_back(convolve_axis(Dxy, k[H_ORDER[i][2]], 2));
+	}
 	clock_t stop = clock();
 	std::cout << "Took " << (double)(stop - start) / CLOCKS_PER_SEC << " s to convolve on CPU" << std::endl;
 	return D;
