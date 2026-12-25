@@ -17,12 +17,34 @@ The Frangi vesselness filter in CUDA and C++, for 2D images and 3D volumes. It p
 
 - An NVIDIA GPU and the CUDA toolkit
 - CMake 3.24 or newer and a C++20 compiler
-- libjpeg, libpng and X11, with their headers
-- [TIRA](https://github.com/STIM-Lab/tiralib) at commit `109540e`. Newer versions renamed some functions and do not build with this code.
+- For the C++ program, not for the Python package: libjpeg, libpng and X11, with their headers, and
+  [TIRA](https://github.com/STIM-Lab/tiralib) at commit `109540e`. Newer TIRA versions renamed some functions and do not build with this code.
 
 I tested it on Linux with CUDA 13.5 and GCC 16.2.
 
-## Build
+## Python
+
+The 3D filter is also a Python package. Installing it compiles the code, so you need the CUDA toolkit, but not TIRA or the image libraries.
+
+```
+pip install git+https://github.com/helia77/Frangi-GPU.git
+```
+
+```python
+import numpy as np
+from frangi_gpu import frangi3d, gpu_available
+
+# a bright tube along x, in (z, y, x) order
+z, y, x = np.mgrid[0:64, 0:64, 0:64]
+volume = 200 * np.exp(-((y - 32) ** 2 + (z - 32) ** 2) / 8)
+
+out = frangi3d(volume, scales=[1, 2, 3], alpha=0.5, beta=0.5, c=20, use_gpu=gpu_available())
+print(out.shape, out[32, 32, 32], out[10, 10, 10])
+```
+
+The output is float32 with the same shape. Use `bright=False` for dark vessels, and `border="reflect"` to mirror the volume at the border instead of repeating the edge.
+
+## Build the C++ program
 
 ```sh
 git clone https://github.com/STIM-Lab/tiralib.git
@@ -52,6 +74,8 @@ For 3D, call `frangi3` from `frangi.cpp`:
 tira::volume<float> out = frangi3(vol, 0.5, 0.5, 20, 1, 3, 0.5, true);
 ```
 
+To use it without TIRA, call `frangi3_array` from `frangi3.h`, which works on plain float arrays.
+
 The volume has to fit on the GPU. It takes 40 bytes per voxel, so 640 MB for 256^3.
 
 ## Test
@@ -64,16 +88,23 @@ ctest --output-on-failure
 
 This runs the 2D and 3D filters on the CPU and the GPU and checks that the results match.
 
+For the Python package, from the repo folder:
+
+```
+pip install ".[test]"
+pytest
+```
+
 ## Speed
 
 `frangi3` with 5 scales (1:0.5:3), median of 5 runs, including the copies to and from the GPU:
 
 | Volume | One CPU thread (Core Ultra 7 265K) | GPU (RTX 3090 Ti) |
 |---|---|---|
-| 128^3 | 1.02 s | 0.017 s |
-| 256^3 | 8.33 s | 0.131 s |
+| 128^3 | 0.76 s | 0.018 s |
+| 256^3 | 5.85 s | 0.134 s |
 
-The first GPU call in a program is slower (0.1 to 0.2 s here) because CUDA has to start up.
+The first GPU call in a program is slower (about 0.25 s here) because CUDA has to start up.
 
 ## Citation
 

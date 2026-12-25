@@ -34,6 +34,9 @@ void frangi3_array(const float* src, float* out, int X, int Y, int Z, const std:
 void hessian3_array(const float* src, float* D, int X, int Y, int Z, float scale,
 	Border border = Border::nearest, bool use_gpu = true);
 
+// true if CUDA finds a GPU, never throws
+bool gpu_available();
+
 
 // ---------------------------- shared by frangi3.cpp and frangi3.cu ---------------------------- //
 

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.13"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "frangi-gpu"
+version = "0.1.0"
+description = "3D Frangi vesselness filter on the GPU (CUDA), with a CPU version"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Helya Goharbavang" }]
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.21"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.urls]
+Repository = "https://github.com/helia77/Frangi-GPU"
+
+[tool.scikit-build]
+minimum-version = "0.10"
+wheel.packages = ["python/frangi_gpu"]
+sdist.exclude = ["*.bmp"]
+
+[tool.pytest.ini_options]
+testpaths = ["python/tests"]

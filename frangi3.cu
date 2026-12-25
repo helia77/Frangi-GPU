@@ -95,6 +95,13 @@ static void check_memory(int X, int Y, int Z, int n_volumes) {
     }
 }
 
+bool gpu_available() {
+    int n = 0;
+    bool ok = cudaGetDeviceCount(&n) == cudaSuccess && n > 0;
+    if (!ok) cudaGetLastError();                         // do not leave the error for later calls
+    return ok;
+}
+
 void hessian3_gpu(const float* src, float* D, int X, int Y, int Z, float scale, Border border) {
     size_t N = (size_t)X * Y * Z;
     check_memory(X, Y, Z, 9);

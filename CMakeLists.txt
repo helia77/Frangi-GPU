@@ -15,6 +15,15 @@ project("tirafrangi" LANGUAGES CXX CUDA)
 set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${CMAKE_SOURCE_DIR}")
 set(CMAKE_CXX_STANDARD 20)
 
+#pip install builds only the Python module, which needs CUDA but not TIRA or the image libraries
+if ( SKBUILD )
+	find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
+	find_package(pybind11 CONFIG REQUIRED)
+	pybind11_add_module(_core NO_EXTRAS python/bindings.cpp frangi3.cpp frangi3.cu)
+	install(TARGETS _core LIBRARY DESTINATION frangi_gpu)
+	return()
+endif()
+
 
 find_package(TIRA REQUIRED)
 
