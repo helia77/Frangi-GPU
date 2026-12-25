@@ -9,6 +9,7 @@ authors:
     orcid: "https://orcid.org/0009-0004-0836-5917"
 version: 0.1.0
 date-released: 2026-12-25
+doi: 10.5281/zenodo.25637107
 license: MIT
 repository-code: "https://github.com/helia77/Frangi-GPU"
 preferred-citation:

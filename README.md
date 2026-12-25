@@ -1,6 +1,11 @@
 # Frangi-GPU
 
+[![PyPI](https://img.shields.io/pypi/v/frangi-gpu)](https://pypi.org/project/frangi-gpu/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25637107.svg)](https://doi.org/10.5281/zenodo.25637107)
+
 The Frangi vesselness filter in CUDA and C++, for 2D images and 3D volumes. It picks out bright tube-like structures such as blood vessels. It runs on the GPU by default, and there is a CPU version of everything.
+
+My Python package for vessel segmentation and skeletonization is [microvasc](https://github.com/helia77/MicroVasc-Review).
 
 <table>
   <tr>
